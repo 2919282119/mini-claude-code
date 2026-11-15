@@ -1,4 +1,4 @@
-from agent.interrupt import run_interruptibly
+from infra.interrupt import run_interruptibly
 from agent.session import AgentState
 from llm.call_llm import call_llm
 from llm.model import MODELS

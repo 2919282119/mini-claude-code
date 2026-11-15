@@ -14,6 +14,10 @@ SYSTEM_PROMPT = """
 - load_skill：加载技能（SKILL.md）
 - run_subagent：并行派发子 Agent 执行相互独立的自包含任务（子 Agent 不能再派生）
 - save_memory：把值得跨会话记住的信息写入长期记忆
+- todo_write：创建/更新任务清单（多步骤复杂任务先列计划，再动手）
+- run_task：把耗时命令交后台队列执行（立即返回，完成有通知）
+- task_output：查看后台任务状态与新输出
+- task_kill：终止后台任务
 工作原则：
 1. 先理解，再修改
 - 修改代码前，先读取与任务直接相关的代码。

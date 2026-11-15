@@ -1,4 +1,4 @@
-from agent.interrupt import run_interruptibly
+from infra.interrupt import run_interruptibly
 from tools.Tool import Tool
 from tavily import TavilyClient
 

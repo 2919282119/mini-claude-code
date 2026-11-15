@@ -33,6 +33,7 @@ py-modules = ["main"]
 where = ["."]
 include = [
     "agent*",
+    "infra*",
     "commands*",
     "llm*",
     "tools*",

@@ -2,13 +2,13 @@ import uuid
 from pathlib import Path
 
 from agent.agent import agent_loop
-from agent.interrupt import clear_interrupt, is_interrupted
 from agent.context import ContextManager
 from agent.memory import MemoryManager
 from agent.session import AgentState, SessionManager
 from agent.system_prompt import SYSTEM_PROMPT
 from cli.banner import print_banner
 from commands.handle_command import handle_command
+from infra.interrupt import clear_interrupt, is_interrupted
 from llm.model import MODELS, ModelConfig
 from tools.setup import tools_setup
 

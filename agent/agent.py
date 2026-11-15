@@ -4,10 +4,11 @@ from dotenv import load_dotenv
 from pyexpat.errors import messages
 
 from agent.context import ContextManager
-from agent.interrupt import is_interrupted, request_interrupt, run_interruptibly
 from agent.memory import MemoryManager
 from agent.session import AgentState
 from agent.system_prompt import SYSTEM_PROMPT, load_cc_md
+from infra.interrupt import is_interrupted, request_interrupt, run_interruptibly
+from infra.task_queue import drain_notifications
 from llm.call_llm import call_llm
 from llm.model import MODELS
 from tools.permission import check_permission
@@ -34,6 +35,9 @@ def agent_loop(
     tools = registry.schemas()
 
     loop_cnt = 0
+    rounds_since_todo = 0
+    has_todo_tool = registry.get("todo_write") is not None
+    has_task_tools = registry.get("run_task") is not None
 
     while True:
 
@@ -48,6 +52,23 @@ def agent_loop(
             if verbose:
                 print("Max loop count reached")
             break
+
+
+        # 连续 3 轮没更新任务清单时提醒一次（教学版机制，CC 源码没有固定轮数逻辑；
+        # 子 Agent 的 registry 没有该工具，天然不会注入）
+        if rounds_since_todo >= 3 and has_todo_tool:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "<reminder>Update your todos.</reminder>",
+                }
+            )
+            rounds_since_todo = 0
+
+
+        # 后台任务完成通知：主 Agent 在轮边界消费（子 Agent 的 registry 没有 run_task）
+        if has_task_tools:
+            _drain_task_notifications(messages)
 
 
         # 构造 system prompt
@@ -112,6 +133,57 @@ def agent_loop(
             request_interrupt()
             _fill_interrupted_results(messages, message.tool_calls)
             return None
+
+        if any(
+            tool_call.function.name == "todo_write"
+            for tool_call in message.tool_calls
+        ):
+            rounds_since_todo = 0
+        else:
+            rounds_since_todo += 1
+
+        # run_task 提交成功即结束本轮：不靠模型自觉（实测它会在同一轮里反复
+        # 轮询进度，耗满 30 轮），直接交还前台交互权。完成时走轮边界通知。
+        submitted = _submitted_task_ids(messages, message.tool_calls)
+        if submitted:
+            return (
+                f"已提交后台任务 {', '.join(submitted)}，"
+                "完成后会自动通知；可以继续提问。"
+            )
+
+
+def _drain_task_notifications(messages):
+    """把后台任务的完成通知插成 user 消息。只在轮边界调用，保证转录合法。"""
+    for notice in drain_notifications():
+        messages.append({"role": "user", "content": notice})
+
+
+def _submitted_task_ids(messages, tool_calls):
+    """本轮 run_task 调用中成功提交的任务 id（结果里有 task_id 才算成功）。"""
+    run_task_call_ids = {
+        tool_call.id
+        for tool_call in tool_calls
+        if tool_call.function.name == "run_task"
+    }
+
+    if not run_task_call_ids:
+        return []
+
+    task_ids = []
+
+    for item in messages:
+        if item.get("role") != "tool" or item.get("tool_call_id") not in run_task_call_ids:
+            continue
+
+        try:
+            content = json.loads(item["content"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+        if isinstance(content, dict) and content.get("task_id"):
+            task_ids.append(content["task_id"])
+
+    return task_ids
 
 
 def _execute_tool_calls(messages, message, registry, verbose, permission_mode):

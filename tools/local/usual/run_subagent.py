@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from uuid import uuid4
 
 from agent.agent import agent_loop
-from agent.interrupt import is_interrupted
 from agent.context import ContextManager
 from agent.session import AgentState
 from agent.system_prompt import SYSTEM_PROMPT
+from infra.interrupt import is_interrupted
 from llm.model import DEFAULT_MODEL, MODELS
 from tools.Tool import Tool
 from tools.tool_registry import ToolRegistry
@@ -43,14 +43,24 @@ SUBAGENT_SYSTEM_PROMPT = """
 def create_subagent_registry(registry: ToolRegistry):
     """
     创建 SubAgent 专用工具注册表。
-    剔除 run_subagent（避免递归）与 save_memory（MemoryManager.add 无锁，多个
-    子 Agent 并行写会互相覆盖；子任务上下文也容易写进噪声记忆）。
+    剔除 run_subagent（避免递归）、save_memory（MemoryManager.add 无锁，多个
+    子 Agent 并行写会互相覆盖；子任务上下文也容易写进噪声记忆）、todo_write
+    （任务清单是进程级全局的，多个子 Agent 并行会互相覆盖，且计划展示给用户
+    是主 Agent 的职责）与后台任务三件套（队列是进程级全局的，完成通知只能由
+    主 Agent 消费）。
     """
 
     sub_registry = ToolRegistry()
 
     for tool in registry.all():
-        if tool.name not in ("run_subagent", "save_memory"):
+        if tool.name not in (
+            "run_subagent",
+            "save_memory",
+            "todo_write",
+            "run_task",
+            "task_output",
+            "task_kill",
+        ):
             sub_registry.register(tool)
 
     return sub_registry

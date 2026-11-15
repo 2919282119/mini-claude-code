@@ -5,6 +5,12 @@ from tools.local.usual.run_subagent import create_run_subagent_tool
 from tools.local.usual.save_memory import create_save_memory_tool
 from tools.local.usual.search_rag import rag_tool
 from tools.local.usual.search_web import search_tool
+from tools.local.usual.task_tools import (
+    run_task_tool,
+    task_kill_tool,
+    task_output_tool,
+)
+from tools.local.usual.todo_write import todo_write_tool
 from tools.local.builtin.bash import bash_tool
 from tools.local.builtin.edit_file import edit_file_tool
 from tools.local.builtin.grep import grep_tool
@@ -27,6 +33,10 @@ def tools_setup(model=DEFAULT_MODEL,cwd='.',memory_manager=None):
     registry.register(write_file_tool)
     registry.register(load_skill_tool)
     registry.register(rag_tool)
+    registry.register(todo_write_tool)
+    registry.register(run_task_tool)
+    registry.register(task_output_tool)
+    registry.register(task_kill_tool)
 
     # 长期记忆工具（没传 memory_manager 时无法工作，不注册）
     if memory_manager is not None:

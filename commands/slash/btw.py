@@ -1,5 +1,5 @@
 from agent.context import ContextManager
-from agent.interrupt import run_interruptibly
+from infra.interrupt import run_interruptibly
 from agent.memory import MemoryManager
 from agent.session import AgentState, SessionManager
 from llm.call_llm import call_llm

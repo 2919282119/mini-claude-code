@@ -15,7 +15,7 @@ from unittest import mock
 
 from agent import agent as agent_module
 from agent.agent import agent_loop
-from agent.interrupt import (
+from infra.interrupt import (
     clear_interrupt,
     is_interrupted,
     request_interrupt,
