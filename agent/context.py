@@ -9,12 +9,17 @@ class ContextManager:
     def __init__(self, context_window: int):
         self.context_window = context_window
         self.used_tokens = 0
+        # 累计消耗，供日志/统计使用（used_tokens 只是最近一次请求）
+        self.total_prompt_tokens = 0
+        self.total_completion_tokens = 0
 
     def update(self, response):
         if response.usage:
             # 注意，state.messages 越长（token越多） → prompt_tokens 越大
             # response.usage.prompt_tokens 已经包含了这次请求中所有输入 token（messages->动态，system_prompt,工具列表等->静态），不只是 state.messages
             self.used_tokens = response.usage.prompt_tokens
+            self.total_prompt_tokens += response.usage.prompt_tokens or 0
+            self.total_completion_tokens += response.usage.completion_tokens or 0
 
     # @property可以让一个方法可以像属性一样被访问，而不需要加 ()
     @property

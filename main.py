@@ -2,12 +2,19 @@ import uuid
 from pathlib import Path
 
 from agent.agent import agent_loop
+from agent.background_review import maybe_trigger
 from agent.context import ContextManager
 from agent.memory import MemoryManager
 from agent.session import AgentState, SessionManager
 from agent.system_prompt import SYSTEM_PROMPT
 from cli.banner import print_banner
 from commands.handle_command import handle_command
+from hooks.console import print_tool_call
+from hooks.prompt import prompt_context_hook
+from hooks.review import count_tool_round, count_user_turn
+from hooks.task import task_notice_hook
+from hooks.todo import todo_reminder_hook, todo_round_tracker, todo_turn_reset
+from infra.hook import HookType, registerHook, triggerHook
 from infra.interrupt import clear_interrupt, is_interrupted
 from llm.model import MODELS, ModelConfig
 from tools.setup import tools_setup
@@ -29,6 +36,16 @@ def main():
 
     # 工具的注册和初始化不应该放在agent里面，而是放在app层
     registry = tools_setup(state.model,cwd,memory_manager)
+
+    # 特性钩子：顺序即执行顺序（todo 提醒 → 任务通知 → 提示词组装）
+    registerHook(HookType.useInputQuery, todo_turn_reset)
+    registerHook(HookType.useInputQuery, count_user_turn)
+    registerHook(HookType.useBeforeLlmCall, todo_reminder_hook)
+    registerHook(HookType.usePostLlmCall, todo_round_tracker)
+    registerHook(HookType.usePostLlmCall, count_tool_round)
+    registerHook(HookType.useBeforeLlmCall, task_notice_hook)
+    registerHook(HookType.useBeforeLlmCall, prompt_context_hook)
+    registerHook(HookType.usePreToolCall, print_tool_call)
 
     print_banner(model_config.name)
 
@@ -62,6 +79,8 @@ def run_repl(state, session_manager, context_manager, memory_manager, registry):
         # 上一轮的中断标志不能漏进这一轮，否则新提问会在循环开头直接被掐掉
         clear_interrupt()
 
+        triggerHook(HookType.useInputQuery, state, user_input)
+
         state.messages.append({
             "role": "user",
             "content": user_input
@@ -78,6 +97,10 @@ def run_repl(state, session_manager, context_manager, memory_manager, registry):
         # 这里保存state到文件。中断也照常保存——已执行完的工具结果和中断标记
         # 都在 messages 里，/resume 之后能接着往下问
         session_manager.save(state)
+
+        # 轮末检查后台反思阈值；被中断的轮次不触发
+        if not is_interrupted():
+            maybe_trigger(state, registry, memory_manager)
 
 if __name__ == "__main__":
     main()

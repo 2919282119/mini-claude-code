@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from agent import agent as agent_module
-from infra import task_queue
+from hooks.task import task_notice_hook
+from infra import hook, task_queue
+from infra.hook import HookType, registerHook
 from agent.agent import agent_loop
 from agent.session import AgentState
 from tools.Tool import Tool
@@ -269,6 +271,13 @@ class TestWiring(unittest.TestCase):
 
 
 class TestNotificationDrain(TaskQueueTestCase):
+
+    def setUp(self):
+        super().setUp()
+
+        hook._HOOKS.clear()
+        self.addCleanup(hook._HOOKS.clear)
+        registerHook(HookType.useBeforeLlmCall, task_notice_hook)
 
     def _run_agent_loop(self, registry):
         state = AgentState(

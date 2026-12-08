@@ -1,14 +1,9 @@
 import json
 
 from dotenv import load_dotenv
-from pyexpat.errors import messages
-
-from agent.context import ContextManager
-from agent.memory import MemoryManager
-from agent.session import AgentState
-from agent.system_prompt import SYSTEM_PROMPT, load_cc_md
+from agent.system_prompt import SYSTEM_PROMPT
+from infra.hook import HookType, triggerHook
 from infra.interrupt import is_interrupted, request_interrupt, run_interruptibly
-from infra.task_queue import drain_notifications
 from llm.call_llm import call_llm
 from llm.model import MODELS
 from tools.permission import check_permission
@@ -19,8 +14,6 @@ load_dotenv()
 # ========================
 # Agent Loop
 # ========================
-MAX_LOOP_CNT=30
-
 
 def agent_loop(
     state,
@@ -30,14 +23,12 @@ def agent_loop(
     system_prompt: str = SYSTEM_PROMPT,
     verbose: bool = True, # 默认是打印调用信息的
     permission_mode: str = "interactive",
+    MAX_LOOP_CNT: int = 30,
 ):
     messages = state.messages
     tools = registry.schemas()
 
     loop_cnt = 0
-    rounds_since_todo = 0
-    has_todo_tool = registry.get("todo_write") is not None
-    has_task_tools = registry.get("run_task") is not None
 
     while True:
 
@@ -54,36 +45,16 @@ def agent_loop(
             break
 
 
-        # 连续 3 轮没更新任务清单时提醒一次（教学版机制，CC 源码没有固定轮数逻辑；
-        # 子 Agent 的 registry 没有该工具，天然不会注入）
-        if rounds_since_todo >= 3 and has_todo_tool:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "<reminder>Update your todos.</reminder>",
-                }
-            )
-            rounds_since_todo = 0
-
-
-        # 后台任务完成通知：主 Agent 在轮边界消费（子 Agent 的 registry 没有 run_task）
-        if has_task_tools:
-            _drain_task_notifications(messages)
-
-
-        # 构造 system prompt
-        current_system_prompt = system_prompt
-
-        # 加载 CC.md
-        current_system_prompt += load_cc_md()
-
-
-        # 加载 memory
-        if memory_manager:
-            memory_prompt = memory_manager.format_for_prompt()
-
-            if memory_prompt:
-                current_system_prompt += "\n\n" + memory_prompt
+        # 轮边界钩子：todo 提醒、后台任务通知、CC.md/长期记忆注入等特性都在回调里，
+        # 回调可往 messages 追加消息、往 system_parts 追加提示词片段
+        llm_context = {
+            "state": state,
+            "messages": messages,
+            "registry": registry,
+            "memory_manager": memory_manager,
+            "system_parts": [system_prompt],
+        }
+        triggerHook(HookType.useBeforeLlmCall, llm_context)
 
 
         # 调用 LLM
@@ -96,7 +67,7 @@ def agent_loop(
                 [
                     {
                         "role": "system",
-                        "content": current_system_prompt,
+                        "content": "".join(llm_context["system_parts"]),
                     },
                     *messages,
                 ],
@@ -116,6 +87,9 @@ def agent_loop(
 
         context_manager.auto_compact(state)
 
+        # LLM 返回后的钩子：轮次统计等（message 是原始 assistant message）
+        triggerHook(HookType.usePostLlmCall, message, llm_context)
+
 
         # 无工具调用，直接返回
         if not message.tool_calls:
@@ -134,14 +108,6 @@ def agent_loop(
             _fill_interrupted_results(messages, message.tool_calls)
             return None
 
-        if any(
-            tool_call.function.name == "todo_write"
-            for tool_call in message.tool_calls
-        ):
-            rounds_since_todo = 0
-        else:
-            rounds_since_todo += 1
-
         # run_task 提交成功即结束本轮：不靠模型自觉（实测它会在同一轮里反复
         # 轮询进度，耗满 30 轮），直接交还前台交互权。完成时走轮边界通知。
         submitted = _submitted_task_ids(messages, message.tool_calls)
@@ -150,12 +116,6 @@ def agent_loop(
                 f"已提交后台任务 {', '.join(submitted)}，"
                 "完成后会自动通知；可以继续提问。"
             )
-
-
-def _drain_task_notifications(messages):
-    """把后台任务的完成通知插成 user 消息。只在轮边界调用，保证转录合法。"""
-    for notice in drain_notifications():
-        messages.append({"role": "user", "content": notice})
 
 
 def _submitted_task_ids(messages, tool_calls):
@@ -216,43 +176,44 @@ def _execute_tool_calls(messages, message, registry, verbose, permission_mode):
             continue
 
 
-        if verbose:
-            print(f"🔧 调用工具: {tool_name}")
-            print(f"📦 参数: {arguments}")
-
+        # PreToolUse 钩子在权限检查之前：日志/打印、策略否决都在回调里，
+        # 返回 False 即否决（auto 模式也拦得住）
+        vetoed = triggerHook(
+            HookType.usePreToolCall, tool_name, arguments, verbose
+        ) is False
 
         tool = registry.get(tool_name)
 
+        if vetoed:
 
-        if tool is None:
+            result = {
+                "error": f"钩子否决了工具调用: {tool_name}"
+            }
+
+        elif tool is None:
 
             result = {
                 "error": f"未知工具: {tool_name}"
             }
 
-        else:
+        elif permission_mode == "auto" or check_permission(tool, arguments):
 
-            if permission_mode == "auto":
-                allowed = True
-            else:
-                allowed = check_permission(tool, arguments)
+            try:
+                result = tool.execute(**arguments)
 
-
-            if not allowed:
-
+            except Exception as e:
                 result = {
-                    "error": f"用户拒绝了工具调用: {tool_name}"
+                    "error": f"工具执行失败: {e}"
                 }
 
-            else:
+            # PostToolUse 钩子拿到的 result 是同一个 dict，可原地改写回填内容
+            triggerHook(HookType.usePostToolCall, tool_name, arguments, result)
 
-                try:
-                    result = tool.execute(**arguments)
+        else:
 
-                except Exception as e:
-                    result = {
-                        "error": f"工具执行失败: {e}"
-                    }
+            result = {
+                "error": f"用户拒绝了工具调用: {tool_name}"
+            }
 
 
         messages.append(

@@ -1,4 +1,5 @@
 from llm.model import DEFAULT_MODEL
+from tools.local.usual.create_or_edit_skill import create_or_edit_skill_tool
 from tools.local.usual.load_skill import load_skill_tool
 from tools.local.builtin.glob import glob_tool
 from tools.local.usual.run_subagent import create_run_subagent_tool
@@ -37,6 +38,7 @@ def tools_setup(model=DEFAULT_MODEL,cwd='.',memory_manager=None):
     registry.register(run_task_tool)
     registry.register(task_output_tool)
     registry.register(task_kill_tool)
+    registry.register(create_or_edit_skill_tool)
 
     # 长期记忆工具（没传 memory_manager 时无法工作，不注册）
     if memory_manager is not None:

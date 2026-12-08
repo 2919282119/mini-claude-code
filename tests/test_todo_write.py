@@ -8,6 +8,9 @@ from unittest import mock
 from agent import agent as agent_module
 from agent.agent import agent_loop
 from agent.session import AgentState
+from hooks import todo as todo_hooks
+from infra import hook
+from infra.hook import HookType, registerHook
 from tools.Tool import Tool
 from tools.local.usual import todo_write as todo_module
 from tools.local.usual.run_subagent import create_subagent_registry
@@ -114,6 +117,14 @@ class TestTodoReminder(unittest.TestCase):
         todo_module.CURRENT_TODOS = []
         self.addCleanup(lambda: setattr(todo_module, "CURRENT_TODOS", []))
 
+        todo_hooks._rounds_since_todo = 0
+        self.addCleanup(lambda: setattr(todo_hooks, "_rounds_since_todo", 0))
+
+        hook._HOOKS.clear()
+        self.addCleanup(hook._HOOKS.clear)
+        registerHook(HookType.useBeforeLlmCall, todo_hooks.todo_reminder_hook)
+        registerHook(HookType.usePostLlmCall, todo_hooks.todo_round_tracker)
+
     def make_registry(self, with_todo_tool):
         registry = ToolRegistry()
         registry.register(_stub_tool("noop"))
@@ -200,6 +211,17 @@ class TestTodoReminder(unittest.TestCase):
 
         for call in fake.call_args_list:
             self.assertNotIn(REMINDER, json.dumps(call.args[1], ensure_ascii=False))
+
+    def test_counter_ignores_loops_without_todo_tool(self):
+        """子 Agent 的循环也走全局钩子，但没有 todo_write 时不能污染计数。"""
+        responses = [
+            _assistant_message(tool_calls=[_tool_call(f"c{i}", "noop")])
+            for i in range(4)
+        ] + [_assistant_message(content="完成")]
+
+        self.run_loop(responses, self.make_registry(False))
+
+        self.assertEqual(todo_hooks._rounds_since_todo, 0)
 
 
 if __name__ == "__main__":

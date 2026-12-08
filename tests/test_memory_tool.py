@@ -5,6 +5,7 @@ memory_manager 才注册）、子 Agent 排除（create_subagent_registry 剔除
 """
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -73,6 +74,26 @@ class TestSaveMemoryTool(MemoryToolTestCase):
         """静默写入：READ 级不触发权限询问（这是有意选择，不是漏配）。"""
         tool = create_save_memory_tool(self.make_manager())
         self.assertEqual(tool.permission_level, "READ")
+
+
+class TestConcurrentAdds(MemoryToolTestCase):
+
+    def test_parallel_adds_do_not_lose_updates(self):
+        """主 Agent 与后台反思共用同一实例并发写：锁保证不丢更新。"""
+        manager = self.make_manager()
+
+        threads = [
+            threading.Thread(target=manager.add, args=(f"记忆 {i}",))
+            for i in range(20)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(len(manager.get_all()), 20)
 
 
 class TestWiring(MemoryToolTestCase):

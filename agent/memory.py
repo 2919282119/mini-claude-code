@@ -1,4 +1,6 @@
 import json
+import os
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -11,35 +13,45 @@ class MemoryManager:
 
         self.memory_dir.mkdir(parents=True, exist_ok=True)
 
+        # 主 Agent 与后台反思线程共用同一实例，读写必须串行化；
+        # RLock 允许 add()/delete() 在持锁期间再调 load()/save()
+        self._lock = threading.RLock()
+
     # ========================
     # Load
     # ========================
 
     def load(self):
         """加载全部长期记忆"""
-        if not self.memory_file.exists():
-            return []
+        with self._lock:
+            if not self.memory_file.exists():
+                return []
 
-        try:
-            with open(self.memory_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+            try:
+                with open(self.memory_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
 
-        except (json.JSONDecodeError, OSError):
-            return []
+            except (json.JSONDecodeError, OSError):
+                return []
 
     # ========================
     # Save
     # ========================
 
     def save(self, memories):
-        """保存全部长期记忆"""
-        with open(self.memory_file, "w", encoding="utf-8") as f:
-            json.dump(
-                memories,
-                f,
-                ensure_ascii=False,
-                indent=2
-            )
+        """保存全部长期记忆：先写临时文件再原子替换，读方永远读到完整 JSON"""
+        with self._lock:
+            temp_file = self.memory_dir / (self.memory_file.name + ".tmp")
+
+            with open(temp_file, "w", encoding="utf-8") as f:
+                json.dump(
+                    memories,
+                    f,
+                    ensure_ascii=False,
+                    indent=2
+                )
+
+            os.replace(temp_file, self.memory_file)
 
     # ========================
     # Add
@@ -53,24 +65,25 @@ class MemoryManager:
         if not content:
             return False
 
-        memories = self.load()
+        with self._lock:
+            memories = self.load()
 
-        # 防止重复
-        for memory in memories:
-            if memory["content"] == content:
-                return False
+            # 防止重复
+            for memory in memories:
+                if memory["content"] == content:
+                    return False
 
-        memory = {
-            "id": self._next_id(memories),
-            "content": content,
-            "created_at": datetime.now().isoformat()
-        }
+            memory = {
+                "id": self._next_id(memories),
+                "content": content,
+                "created_at": datetime.now().isoformat()
+            }
 
-        memories.append(memory)
+            memories.append(memory)
 
-        self.save(memories)
+            self.save(memories)
 
-        return True
+            return True
 
     # ========================
     # Delete
@@ -79,20 +92,21 @@ class MemoryManager:
     def delete(self, memory_id):
         """根据 ID 删除记忆"""
 
-        memories = self.load()
+        with self._lock:
+            memories = self.load()
 
-        new_memories = [
-            memory
-            for memory in memories
-            if memory["id"] != memory_id
-        ]
+            new_memories = [
+                memory
+                for memory in memories
+                if memory["id"] != memory_id
+            ]
 
-        if len(new_memories) == len(memories):
-            return False
+            if len(new_memories) == len(memories):
+                return False
 
-        self.save(new_memories)
+            self.save(new_memories)
 
-        return True
+            return True
 
     # ========================
     # Clear
