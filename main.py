@@ -17,6 +17,7 @@ from hooks.todo import todo_reminder_hook, todo_round_tracker, todo_turn_reset
 from infra.hook import HookType, registerHook, triggerHook
 from infra.interrupt import clear_interrupt, is_interrupted
 from llm.model import MODELS, ModelConfig
+from llm.router import route_static
 from tools.setup import tools_setup
 
 
@@ -37,7 +38,8 @@ def main():
     # 工具的注册和初始化不应该放在agent里面，而是放在app层
     registry = tools_setup(state.model,cwd,memory_manager)
 
-    # 特性钩子：顺序即执行顺序（todo 提醒 → 任务通知 → 提示词组装）
+    # 特性钩子：顺序即执行顺序（静态路由 → todo 提醒 → 任务通知 → 提示词组装）
+    registerHook(HookType.useInputQuery, route_static)
     registerHook(HookType.useInputQuery, todo_turn_reset)
     registerHook(HookType.useInputQuery, count_user_turn)
     registerHook(HookType.useBeforeLlmCall, todo_reminder_hook)
@@ -79,14 +81,21 @@ def run_repl(state, session_manager, context_manager, memory_manager, registry):
         # 上一轮的中断标志不能漏进这一轮，否则新提问会在循环开头直接被掐掉
         clear_interrupt()
 
-        triggerHook(HookType.useInputQuery, state, user_input)
+        try:
+            triggerHook(HookType.useInputQuery, state, user_input)
+        except KeyboardInterrupt:
+            # 静态路由等钩子会发起网络请求，Ctrl+C 时跳过本次提问
+            print("^C")
+            continue
 
         state.messages.append({
             "role": "user",
             "content": user_input
         })
 
-        answer = agent_loop(state,registry,context_manager,memory_manager)
+        answer = agent_loop(
+            state, registry, context_manager, memory_manager, enable_routing=True
+        )
 
         # 中断时 agent_loop 返回 None，打印出来会是「🤖 None」
         if is_interrupted():

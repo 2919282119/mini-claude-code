@@ -240,7 +240,7 @@ class TestTrigger(BackgroundReviewTestCase):
 
     def test_review_receives_model_cwd_and_registry(self):
         state = AgentState(
-            "s1", [{"role": "user", "content": "任务"}], ".", model="deepseek"
+            "s1", [{"role": "user", "content": "任务"}], ".", model="deepseek-flash"
         )
         registry = self.make_registry()
         background_review._turn_counter = background_review.MEMORY_REVIEW_EVERY_TURNS
@@ -251,7 +251,7 @@ class TestTrigger(BackgroundReviewTestCase):
 
         args = fake.call_args.args
         self.assertEqual(args[1], [{"role": "user", "content": "任务"}])
-        self.assertEqual(args[2], "deepseek")
+        self.assertEqual(args[2], "deepseek-flash")
         self.assertEqual(args[3], ".")
         self.assertIs(args[4], registry)
         self.assertEqual(args[5], "mem")
@@ -491,8 +491,10 @@ class TestReviewExecution(BackgroundReviewTestCase):
         state = AgentState("s1", [{"role": "user", "content": "x"}], ".")
         background_review._turn_counter = background_review.MEMORY_REVIEW_EVERY_TURNS
 
+        # 用 agent_loop 直接抛异常验证反思线程的隔离与日志
+        # （call_llm 的异常现在会被 agent_loop 的模型回退接住，见 test_router）
         with mock.patch.object(
-            agent_module, "call_llm", side_effect=RuntimeError("boom")
+            background_review, "agent_loop", side_effect=RuntimeError("boom")
         ), mock.patch.object(background_review, "LOG_PATH", self.log_path):
             self.assertTrue(
                 background_review.maybe_trigger(state, self.make_registry())

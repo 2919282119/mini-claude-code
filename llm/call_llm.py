@@ -14,7 +14,7 @@ def call_llm(
 ):
     client = OpenAI(
         api_key=os.environ[config.api_key_env],
-        base_url=os.environ[config.base_url_env],
+        base_url=config.resolved_base_url,
     )
     kwargs = {
         "model": config.name,
@@ -22,6 +22,7 @@ def call_llm(
         "temperature": temperature
     }
 
-    if tools:
+    # 不支持工具调用的模型（如 glm-z1-flash）不能带 tools 参数
+    if tools and config.supports_tools:
         kwargs["tools"] = tools
     return client.chat.completions.create(**kwargs)

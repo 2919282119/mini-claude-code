@@ -39,7 +39,7 @@ class TestSubagentRegistry(unittest.TestCase):
 class TestRunSubagentTool(unittest.TestCase):
 
     def setUp(self):
-        self.registry = make_registry(model="deepseek", cwd="D:\\cwd")
+        self.registry = make_registry(model="deepseek-flash", cwd="D:\\cwd")
         self.tool = self.registry.get("run_subagent")
 
     def run_tool(self, fake_loop, tasks):
@@ -117,10 +117,11 @@ class TestRunSubagentTool(unittest.TestCase):
         self.assertIsNot(a["context_manager"], b["context_manager"])
         self.assertEqual(a["state"].messages, [{"role": "user", "content": "A"}])
         self.assertEqual(b["state"].messages, [{"role": "user", "content": "B"}])
-        self.assertEqual(a["state"].model, "deepseek")
+        self.assertEqual(a["state"].model, "deepseek-flash")
         self.assertEqual(a["state"].cwd, "D:\\cwd")
         self.assertEqual(
-            a["context_manager"].context_window, MODELS["deepseek"].context_window
+            a["context_manager"].context_window,
+            MODELS["deepseek-flash"].context_window,
         )
         # 静默执行 + 不再询问权限 + 不碰长期记忆 + 子 Agent 专用提示词
         self.assertFalse(a["verbose"])

@@ -6,6 +6,7 @@ from infra.hook import HookType, triggerHook
 from infra.interrupt import is_interrupted, request_interrupt, run_interruptibly
 from llm.call_llm import call_llm
 from llm.model import MODELS
+from llm.router import maybe_route_dynamic, pick_fallback, record_round
 from tools.permission import check_permission
 from tools.tool_registry import ToolRegistry
 
@@ -24,6 +25,7 @@ def agent_loop(
     verbose: bool = True, # 默认是打印调用信息的
     permission_mode: str = "interactive",
     MAX_LOOP_CNT: int = 30,
+    enable_routing: bool = False,
 ):
     messages = state.messages
     tools = registry.schemas()
@@ -57,26 +59,58 @@ def agent_loop(
         triggerHook(HookType.useBeforeLlmCall, llm_context)
 
 
-        # 调用 LLM
-        config = MODELS[state.model]
+        # 请求体只构造一次：重试/回退时钩子注入的消息不能重复
+        llm_messages = [
+            {
+                "role": "system",
+                "content": "".join(llm_context["system_parts"]),
+            },
+            *messages,
+        ]
 
-        try:
-            response = run_interruptibly(
-                call_llm,
-                config,
-                [
-                    {
-                        "role": "system",
-                        "content": "".join(llm_context["system_parts"]),
-                    },
-                    *messages,
-                ],
-                tools=tools,
-            )
-        except KeyboardInterrupt:
-            # LLM 还没返回，messages 里没有半截消息要收拾，直接结束本轮
-            request_interrupt()
-            return None
+        tried_models = set()
+
+        while True:
+            # 模型可能被路由、回退或会话恢复改过，上下文窗口要跟着模型走
+            config = MODELS[state.model]
+
+            if context_manager.context_window != config.context_window:
+                context_manager.context_window = config.context_window
+
+            try:
+                response = run_interruptibly(
+                    call_llm,
+                    config,
+                    llm_messages,
+                    tools=tools,
+                )
+                break
+
+            except KeyboardInterrupt:
+                # LLM 还没返回，messages 里没有半截消息要收拾，直接结束本轮
+                request_interrupt()
+                return None
+
+            except Exception as error:
+                # 模型不可用（限流、鉴权、网络等）：换一个可用模型重发本轮
+                tried_models.add(state.model)
+                fallback = pick_fallback(state.model, tried_models)
+
+                if fallback is None:
+                    detail = _error_detail(error)
+
+                    if verbose:
+                        print(f"⚠️ 所有可用模型均调用失败，最后一次错误：{detail}")
+
+                    return f"所有可用模型均调用失败，最后一次错误：{detail}"
+
+                if verbose:
+                    print(
+                        f"⚠️ 模型 {state.model} 调用失败"
+                        f"（{type(error).__name__}），切换到 {fallback}"
+                    )
+
+                state.model = fallback
 
 
         context_manager.update(response)
@@ -116,6 +150,16 @@ def agent_loop(
                 f"已提交后台任务 {', '.join(submitted)}，"
                 "完成后会自动通知；可以继续提问。"
             )
+
+        # 动态路由：事件驱动，条件命中才询问决策模型；子 Agent / 后台反思不启用
+        if enable_routing:
+            try:
+                record_round(state, context_manager, message.tool_calls, messages)
+                maybe_route_dynamic(state, context_manager, verbose=verbose)
+
+            except KeyboardInterrupt:
+                request_interrupt()
+                return None
 
 
 def _submitted_task_ids(messages, tool_calls):
@@ -254,3 +298,9 @@ def _fill_interrupted_results(messages, tool_calls):
                 ),
             }
         )
+
+
+def _error_detail(error, limit=200):
+    """把异常压成单行并截断，避免限流响应体等大段文本刷屏。"""
+    text = " ".join(str(error).split())
+    return text if len(text) <= limit else text[:limit] + "…"
